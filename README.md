@@ -1,62 +1,44 @@
-# GitHub 直接下载 (GithubDirectDownload)
+# GitHub 直接下载（LSPosed Modern API 102）
 
-一个 LSPosed 模块，用于拦截 GitHub App 中 release 资产下载时跳转浏览器的行为，改为使用 `DownloadManager` 直接下载到 `/storage/emulated/0/Download/` 目录。
-
-## 功能
-
-- 拦截 `com.github.android.releases.ReleaseFragment.K(String)` 方法
-- 该方法在用户点击 release 资产下载按钮时被调用
-- 原始行为：使用 `ACTION_VIEW` Intent 打开浏览器/下载链接
-- 模块行为：使用 `DownloadManager` 直接下载到 `/storage/emulated/0/Download/` 目录
+在 GitHub Android App 的 Release 资产下载操作中，尝试由系统 `DownloadManager` 直接保存到系统“下载”目录。只有下载任务被成功接受时才拦截原应用行为；无法创建任务时让原应用继续处理。
 
 ## 工作原理
 
-GitHub App 在 release 页面点击下载资产时，会调用 `ReleaseFragment.K(String url)` 方法。该方法：
-1. 创建 `ACTION_VIEW` Intent
-2. 将下载 URL 设置为 Intent 的 data
-3. 通过 `createChooser` 创建选择器
-4. 调用 `startActivity` 打开浏览器
+模块作用域限定为 `com.github.android` 主进程，尝试 Hook `com.github.android.releases.ReleaseFragment.K(String)`。此宿主类名和混淆方法名依赖 GitHub App 版本；若目标类或方法不存在，模块记录脱敏诊断并跳过 Hook，不会猜测其他签名。
 
-模块 Hook 了这个方法，拦截下载 URL，使用 `DownloadManager` 直接下载到指定目录，不跳转浏览器。
+文件名按 `Content-Disposition` 的 `filename*` / `filename`、GitHub Release URL 路径、Android `URLUtil` 顺序提取。路径分隔符和控制字符会被拒绝。下载 URL 和凭据不会写入模块日志。
 
-## 文件名提取
+## 国内网络访问与下载（1.1.0）
 
-模块从下载 URL 中提取原始文件名，提取优先级：
-1. 从 URL query 参数 `response-content-disposition` 中提取 `filename=xxx`
-2. 识别 GitHub release URL 格式 `https://github.com/{owner}/{repo}/releases/download/{tag}/{filename}`
-3. 使用 `URLUtil.guessFileName(url, null, null)`
-4. 回退到 `Uri.parse(url).getLastPathSegment()`
+更新模块并重启 GitHub 后自动生效，作用域仍为 `com.github.android`。仅在主进程的后台线程处理 `InetAddress.getAllByName`，只对 `GitHubDns.java` 中列出的公开服务域名使用阿里公共 DNS 的 HTTPS 解析接口。解析服务能看到域名，不需要仓库路径、账号、Token 或下载链接。结果按 TTL 缓存至多 5 分钟，解析失败则使用系统 DNS。请求保留 GitHub 原域名和 HTTPS 证书校验。
+
+Release 附件仍先交给系统下载管理器。系统下载不使用应用进程的 DNS。Android 10 及以上，在 GitHub 进程存活且监听有效（最多 1 小时）时，若系统任务最终因 HTTP 数据错误、无法续传或 408/502/503/504 失败，模块会尝试在应用进程从原站重新下载一次，完整写入后才发布到系统下载目录。重试从头传输，可能额外消耗流量；系统已成功、用户取消或无权限的任务不重试。Android 8–9 保留原系统下载方式。
+
+该方案用于改善域名解析异常，不是代理。到原站的网络不可达、外部浏览器登录、授权或签名已过期等问题不能靠更换解析解决。
 
 ## 构建
 
+项目未附 Gradle Wrapper。构建环境需安装 Gradle 9.6、JDK 17 或更新版本，以及 Android SDK Platform 37（libxposed API 102 AAR 要求 compileSdk 37）。执行：
+
 ```bash
-./gradlew assembleRelease
+gradle :app:assembleDebug
 ```
 
-APK 输出在 `app/build/outputs/apk/release/app-release.apk`
+APK 资源检查：
 
-## 安装
+```bash
+python3 /operitapp/data/extensions/device/skills/lsposed-dev/scripts/check.py app
+```
 
-1. 在 LSPosed 中启用模块
-2. 勾选作用域 `com.github.android`
-3. 重启 GitHub App
+Debug APK 通常输出到 `app/build/outputs/apk/debug/app-debug.apk`。下载入口基于 GitHub Android 1.254.0（920）核对。
 
-## 日志
+## 启用
 
-模块使用 `GithubDirectDL` 作为日志 TAG，可以通过 `logcat` 查看：
+1. 安装构建出的 APK，并在 LSPosed 中启用模块。
+2. 确认作用域包含 `com.github.android`。
+3. 强制停止并重新启动 GitHub App。
+4. 检查 `GithubDirectDL` 日志中的 `dns_registered`、`hook_registered` 和 `download_started` 事件；重试结果为 `release_retry_saved` 或 `release_retry_failed`。
 
 ```bash
 adb logcat -s GithubDirectDL
-```
-
-## 项目结构
-
-```
-app/src/main/java/com/github/directdownload/ModuleEntry.java  - 模块入口类
-app/src/main/resources/META-INF/xposed/java_init.list         - 入口类列表
-app/src/main/resources/META-INF/xposed/module.prop            - 模块配置
-app/src/main/resources/META-INF/xposed/scope.list             - 作用域
-app/src/main/AndroidManifest.xml                              - 清单文件
-app/build.gradle.kts                                          - 构建配置
-app/proguard-rules.pro                                        - 混淆规则
 ```
