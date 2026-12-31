@@ -2,9 +2,20 @@
 
 在 GitHub Android App 的 Release 资产下载操作中，尝试由系统 `DownloadManager` 直接保存到系统“下载”目录。只有下载任务被成功接受时才拦截原应用行为；无法创建任务时让原应用继续处理。
 
+## 下载与启用
+
+**[下载 v1.1.0 APK](https://github.com/mskxiao/GithubDirectDownload/releases/download/v1.1.0/GithubDirectDownload-v1.1.0.apk)** · [查看发布说明](https://github.com/mskxiao/GithubDirectDownload/releases/tag/v1.1.0)
+
+v1.1.0 提供的是已签名的 Debug 安装包，无需自行编译。需要 Android 8.0 及以上系统和支持 Modern Xposed API 102 的 LSPosed。
+
+1. 安装上方 APK，在 LSPosed 中启用「GitHub 直接下载」。
+2. 确认模块作用域已勾选 GitHub（`com.github.android`）。
+3. 强制停止 GitHub App，再重新打开。
+4. 在任一公开仓库的 Release 页面点一个附件。系统接收任务后会直接下载，不再弹出浏览器选择器。下载完成后可在系统「下载」目录查看文件。
+
 ## 工作原理
 
-模块作用域限定为 `com.github.android` 主进程，尝试 Hook `com.github.android.releases.ReleaseFragment.K(String)`。此宿主类名和混淆方法名依赖 GitHub App 版本；若目标类或方法不存在，模块记录脱敏诊断并跳过 Hook，不会猜测其他签名。
+下载入口按 GitHub Android 1.254.0（920）核对。模块作用域限定为 `com.github.android` 主进程，尝试 Hook `com.github.android.releases.ReleaseFragment.K(String)`。此宿主类名和混淆方法名依赖 GitHub App 版本；若目标类或方法不存在，模块记录脱敏诊断并跳过 Hook，不会猜测其他签名。
 
 文件名按 `Content-Disposition` 的 `filename*` / `filename`、GitHub Release URL 路径、Android `URLUtil` 顺序提取。路径分隔符和控制字符会被拒绝。下载 URL 和凭据不会写入模块日志。
 
@@ -16,29 +27,27 @@ Release 附件仍先交给系统下载管理器。系统下载不使用应用进
 
 该方案用于改善域名解析异常，不是代理。到原站的网络不可达、外部浏览器登录、授权或签名已过期等问题不能靠更换解析解决。
 
-## 构建
+## 排查问题（可选）
 
-项目未附 Gradle Wrapper。构建环境需安装 Gradle 9.6、JDK 17 或更新版本，以及 Android SDK Platform 37（libxposed API 102 AAR 要求 compileSdk 37）。执行：
+如果点击附件仍跳转到浏览器，先检查作用域并重启 GitHub，再查看 LSPosed 模块日志中的 `GithubDirectDL` 事件：
+
+- `hook_registered` 表示已找到并挂接下载入口，`dns_registered` 表示已挂接域名解析。两者独立注册。
+- `download_started` 表示系统已接收下载任务，不代表文件已下载完成。
+
+只有触发原站重试时才会出现 `release_retry_saved`（已保存）或 `release_retry_failed`（重试失败）。如已配置 ADB，可用以下命令查看重试日志：
+
+```bash
+adb logcat -s GithubDirectDL
+```
+
+## 从源码构建（仅开发者）
+
+仓库未附 Gradle Wrapper。v1.1.0 使用 Gradle 9.6.0、JDK 21、Android SDK Platform 37 和 Build Tools 37.0.0 构建。项目使用 Android Gradle Plugin 9.5.3，Java 源码和目标字节码级别均为 17。
+
+安装上述工具并配置好 Android SDK 路径后，在仓库根目录执行：
 
 ```bash
 gradle :app:assembleDebug
 ```
 
-APK 资源检查：
-
-```bash
-python3 /operitapp/data/extensions/device/skills/lsposed-dev/scripts/check.py app
-```
-
-Debug APK 通常输出到 `app/build/outputs/apk/debug/app-debug.apk`。下载入口基于 GitHub Android 1.254.0（920）核对。
-
-## 启用
-
-1. 安装构建出的 APK，并在 LSPosed 中启用模块。
-2. 确认作用域包含 `com.github.android`。
-3. 强制停止并重新启动 GitHub App。
-4. 检查 `GithubDirectDL` 日志中的 `dns_registered`、`hook_registered` 和 `download_started` 事件；重试结果为 `release_retry_saved` 或 `release_retry_failed`。
-
-```bash
-adb logcat -s GithubDirectDL
-```
+本地构建产物：`app/build/outputs/apk/debug/app-debug.apk`。
